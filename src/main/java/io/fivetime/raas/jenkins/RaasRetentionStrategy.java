@@ -54,9 +54,9 @@ public class RaasRetentionStrategy extends RetentionStrategy<RaasComputer> imple
      * <ul>
      * <li>ran a task and is idle again → release: the machine is spent.</li>
      * <li>never connected within the connect timeout → release: the tenant's Jenkins is unreachable or too old.</li>
-     * <li>connected, idle, never used for {@link #IDLE_UNUSED_MS} → release: Jenkins' provisioner routinely asks
-     *     for one machine more than the queue ends up needing (it re-plans while the first one boots); without
-     *     this rule that machine would sit there, billed, until someone noticed.</li>
+     * <li>connected, idle, never used for {@link #IDLE_UNUSED_MS} → release: the build it was asked
+     *     for was cancelled, or ran elsewhere, while the machine booted; without this rule the machine would sit
+     *     there, billed, until someone noticed.</li>
      * </ul>
      *
      * @return the reason to terminate, or null to keep the node

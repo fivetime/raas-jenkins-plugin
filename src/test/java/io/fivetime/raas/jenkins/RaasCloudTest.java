@@ -50,6 +50,19 @@ public class RaasCloudTest {
         raas.close();
     }
 
+    /** Waits for the node whose request RaaS has accepted; it has not connected yet. */
+    static RaasAgent accepted(JenkinsRule j) throws InterruptedException {
+        for (int i = 0; i < 600; i++) {
+            for (Node n : j.jenkins.getNodes()) {
+                if (n instanceof RaasAgent && ((RaasAgent) n).getAgentId() != 0) {
+                    return (RaasAgent) n;
+                }
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("no agent was accepted within 60 s");
+    }
+
     /** Only labels RaaS publishes are provisionable: the tenant configures nothing label-related. */
     @Test
     public void canProvisionOnlyRaasLabels() {
@@ -69,9 +82,7 @@ public class RaasCloudTest {
         assertEquals(1, planned.size());
         NodeProvisioner.PlannedNode p = planned.iterator().next();
         assertEquals(1, p.numExecutors);
-        Node n = p.future.get(60, TimeUnit.SECONDS);
-        assertTrue(n instanceof RaasAgent);
-        RaasAgent agent = (RaasAgent) n;
+        RaasAgent agent = accepted(j);
         assertEquals(17, agent.getAgentId());
         assertNotNull("node must be registered in Jenkins", j.jenkins.getNode(agent.getNodeName()));
         assertEquals(1, agent.getNumExecutors());
@@ -130,9 +141,8 @@ public class RaasCloudTest {
      */
     @Test
     public void lostReleaseIsRetriedUntilRaasAcknowledges() throws Exception {
-        NodeProvisioner.PlannedNode p =
-                cloud.provision(new Cloud.CloudState(Label.get("raas-ubuntu-24.04"), 0), 1).iterator().next();
-        RaasAgent agent = (RaasAgent) p.future.get(60, TimeUnit.SECONDS);
+        cloud.provision(new Cloud.CloudState(Label.get("raas-ubuntu-24.04"), 0), 1);
+        RaasAgent agent = accepted(j);
         agent.recordBuild("job/hello/7", "SUCCESS");
         raas.failDeletes = true;
         agent.terminate();
@@ -156,9 +166,8 @@ public class RaasCloudTest {
     public void heartbeatListsHeldAgents() throws Exception {
         RaasPeriodicWork.get().heartbeat();
         assertEquals(java.util.List.of(), raas.heartbeats.get(raas.heartbeats.size() - 1));
-        NodeProvisioner.PlannedNode p =
-                cloud.provision(new Cloud.CloudState(Label.get("raas-ubuntu-24.04"), 0), 1).iterator().next();
-        p.future.get(60, TimeUnit.SECONDS);
+        cloud.provision(new Cloud.CloudState(Label.get("raas-ubuntu-24.04"), 0), 1);
+        accepted(j);
         RaasPeriodicWork.get().heartbeat();
         assertEquals(java.util.List.of(17L), raas.heartbeats.get(raas.heartbeats.size() - 1));
     }
@@ -169,9 +178,8 @@ public class RaasCloudTest {
      */
     @Test
     public void conclusionIsReportedWhenTheRunCompletes() throws Exception {
-        NodeProvisioner.PlannedNode p =
-                cloud.provision(new Cloud.CloudState(Label.get("raas-ubuntu-24.04"), 0), 1).iterator().next();
-        RaasAgent agent = (RaasAgent) p.future.get(60, TimeUnit.SECONDS);
+        cloud.provision(new Cloud.CloudState(Label.get("raas-ubuntu-24.04"), 0), 1);
+        RaasAgent agent = accepted(j);
         agent.recordBuild("job/pipe/3", null);
         agent.terminate();
         assertEquals("", raas.deleteBodies.get(0).path("conclusion").asText(""));

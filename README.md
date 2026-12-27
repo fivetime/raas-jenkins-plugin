@@ -71,7 +71,7 @@ The plugin puts RaaS's reason in the Jenkins log instead of a timeout:
 | `unknown_label` | RaaS does not offer that label (any more) | Click Test connection; use a listed label |
 | `unreachable_jenkins` | The machine could not download `agent.jar` from your Jenkins | Your Jenkins URL must be reachable from the internet |
 | `unauthorized` (Test connection) | The application credential is wrong or revoked | Create a new one; update the Jenkins credential |
-| node stays offline, then disappears | Never connected within *Connect timeout* | Check the Jenkins URL is public and the controller is ≥ 2.217 |
+| node stays offline, then disappears | Never connected within *Connect timeout*. The build keeps waiting for this machine until then; Jenkins asks for another one afterwards | Check the Jenkins URL is public and the controller is ≥ 2.217 |
 
 ## What keeps the two sides in sync
 

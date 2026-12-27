@@ -11,7 +11,8 @@ import java.util.logging.Logger;
 /**
  * Tells RaaS the moment an agent comes online. That timestamp is the start of the billable period:
  * everything before it (taking the machine, attaching the network, downloading agent.jar) is RaaS's
- * provisioning time and is not charged to the tenant.
+ * provisioning time and is not charged to the tenant. It is also when Jenkins may stop counting the machine
+ * as on its way ({@link RaasCloud#connected}).
  */
 @Extension
 public class RaasComputerListener extends ComputerListener {
@@ -22,6 +23,7 @@ public class RaasComputerListener extends ComputerListener {
         if (!(c instanceof RaasComputer)) {
             return;
         }
+        RaasCloud.connected(c.getName());
         RaasAgent node = ((RaasComputer) c).getNode();
         if (node == null || node.getAgentId() == 0) {
             return;

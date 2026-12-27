@@ -6,6 +6,7 @@ import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
 import com.cloudbees.plugins.credentials.common.StandardUsernamePasswordCredentials;
 import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
+import hudson.AbortException;
 import hudson.Extension;
 import hudson.model.Computer;
 import hudson.model.Descriptor;
@@ -25,11 +26,14 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
-import java.util.concurrent.Future;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.model.Jenkins;
 import jenkins.model.JenkinsLocationConfiguration;
+import jenkins.model.NodeListener;
 import org.jenkinsci.Symbol;
 import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.DataBoundSetter;
@@ -50,6 +54,14 @@ public class RaasCloud extends Cloud {
     private static final SecureRandom RANDOM = new SecureRandom();
     /** How long the label list is trusted before asking RaaS again. Operators add specs on the RaaS side. */
     static final Duration LABELS_TTL = Duration.ofSeconds(60);
+
+    /**
+     * Machines asked for that have not connected yet, by node name. Jenkins counts a planned node as capacity on
+     * its way until its future is done, and an agent that is merely offline as nothing at all. So the future
+     * stays open until the agent is online; ending it any earlier makes every review of the queue in between
+     * ask for one more machine, and each of those is billed.
+     */
+    private static final Map<String, CompletableFuture<Node>> CONNECTING = new ConcurrentHashMap<>();
 
     private final String url;
     private final String credentialsId;
@@ -156,7 +168,9 @@ public class RaasCloud extends Cloud {
         }
         for (int i = 0; i < excessWorkload; i++) {
             String nodeName = nodeName(label);
-            Future<Node> f = Computer.threadPoolForRemoting.submit(() -> provisionOne(label, nodeName));
+            CompletableFuture<Node> f = new CompletableFuture<>();
+            CONNECTING.put(nodeName, f);
+            Computer.threadPoolForRemoting.submit(() -> provisionOne(label, nodeName));
             planned.add(new NodeProvisioner.PlannedNode(nodeName, f, 1));
         }
         LOGGER.log(Level.INFO, "RaaS cloud ''{0}'': asked for {1} agent(s) for label {2}",
@@ -175,15 +189,28 @@ public class RaasCloud extends Cloud {
     }
 
     /**
+     * The agent is online: Jenkins sees its executor now, so the plan is over. It ends without handing the node
+     * over, because Jenkins would add it again, and by the time it looks a short build may have finished and
+     * the node be gone.
+     */
+    static void connected(String nodeName) {
+        CompletableFuture<Node> f = CONNECTING.remove(nodeName);
+        if (f != null) {
+            f.complete(null);
+        }
+    }
+
+    /**
      * The order matters: the node has to be in Jenkins before it has a JNLP secret, and RaaS has to have the
      * secret before the machine boots. On any failure the node is removed again so Jenkins is not left with a
      * phantom agent that never connects.
      */
-    Node provisionOne(String label, String nodeName) throws Exception {
-        Jenkins j = Jenkins.get();
-        RaasAgent agent = new RaasAgent(nodeName, label, name, getConnectTimeoutMinutes());
-        j.addNode(agent);
+    private void provisionOne(String label, String nodeName) {
+        RaasAgent agent = null;
         try {
+            Jenkins j = Jenkins.get();
+            agent = new RaasAgent(nodeName, label, name, getConnectTimeoutMinutes());
+            j.addNode(agent);
             SlaveComputer c = (SlaveComputer) agent.toComputer();
             if (c == null) {
                 throw new IOException("node " + nodeName + " has no computer after addNode");
@@ -202,16 +229,37 @@ public class RaasCloud extends Cloud {
                 throw e;
             }
             LOGGER.log(Level.INFO, "RaaS agent {0} requested as node {1}", new Object[] {a.id, nodeName});
-            return agent;
-        } catch (Exception e) {
+        } catch (Throwable e) { // nobody else would end the plan, and Jenkins would count on this machine forever
             LOGGER.log(Level.WARNING, "RaaS cloud ''{0}'': provisioning {1} failed: {2}",
                     new Object[] {name, nodeName, e.toString()});
-            try {
-                j.removeNode(agent);
-            } catch (IOException re) {
-                LOGGER.log(Level.WARNING, "could not remove node " + nodeName + " after a failed provision", re);
+            // Taken out first so that removing the node does not end the plan with "removed" instead of RaaS's
+            // reason; ended last so that Jenkins does not ask again while the failed node is still there.
+            CompletableFuture<Node> plan = CONNECTING.remove(nodeName);
+            if (agent != null) {
+                try {
+                    Jenkins.get().removeNode(agent);
+                } catch (IOException re) {
+                    LOGGER.log(Level.WARNING, "could not remove node " + nodeName + " after a failed provision", re);
+                }
             }
-            throw e;
+            if (plan != null) {
+                plan.completeExceptionally(e);
+            }
+        }
+    }
+
+    /** Whatever removes a node before it connected (the connect timeout, an administrator) ends its plan. */
+    @Extension
+    public static class NodeRemoved extends NodeListener {
+        @Override
+        protected void onDeleted(@NonNull Node node) {
+            if (node instanceof RaasAgent) {
+                CompletableFuture<Node> plan = CONNECTING.remove(node.getNodeName());
+                if (plan != null) {
+                    plan.completeExceptionally(
+                            new AbortException("node " + node.getNodeName() + " was removed before it connected"));
+                }
+            }
         }
     }
 
